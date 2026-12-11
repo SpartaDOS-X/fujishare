@@ -102,7 +102,7 @@ def readdirx(p, sid, handle, wanted=0):
     for _ in range(count):
         eflags, size, mtime, _ctime = struct.unpack("<BIII", data[off:off + 13])
         end = data.index(b"\0", off + 13)
-        entries.append((data[off + 13:end].decode("utf-8", "replace"), bool(eflags & 1), size, mtime))
+        entries.append((name_text(data[off + 13:end]), bool(eflags & 1), size, mtime))
         off = end + 1
     return st, entries, bool(flags & 1), dirpos
 
@@ -544,6 +544,25 @@ def file_checks(p, sid, get_paths, write_enabled=False):
 
 
 
+INVERSE_NAMES = set()  # names that came in ATASCII inverse video (bit 7 set): the --atr image
+
+
+def screen_to_atascii(s):
+    """The ATASCII character of an Atari screen code (0x00-0x7F)."""
+    return s + 0x20 if s < 0x40 else s - 0x40 if s < 0x60 else s
+
+
+def name_text(raw):
+    """A listed name: UTF-8 normally; a name not valid as UTF-8 is ATASCII with inverse characters, sent
+    as screen code + 0x80 (as FujiNet CONFIG shows them); returned plain and remembered in INVERSE_NAMES."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        name = bytes(b if b < 0x80 else screen_to_atascii(b & 0x7F) for b in raw).decode("ascii")
+        INVERSE_NAMES.add(name)
+        return name
+
+
 def list_dir(p, sid, path):
     st, h, _ = opendirx(p, sid, path)
     if st != 0:
@@ -553,13 +572,24 @@ def list_dir(p, sid, path):
     return 0, entries
 
 
-def atr_checks(p, sid, directory, name, write_enabled):
-    """--atr DIR: the server runs with --atr; DIR holds files, so it shows a virtual image NAME."""
+def atr_checks(p, sid, directory, name, write_enabled, inverse=None):
+    """--atr DIR: the server runs with --atr; DIR holds files, so it shows a virtual image NAME
+    (by default named after DIR: /GAMES -> GAMES.ATR)."""
+    if name is None:
+        base = directory.rstrip("/").rsplit("/", 1)[-1]
+        if not base:
+            p.check("--atr /: give the image name (--atr-name), the root's image is named after the shared folder",
+                    False, "")
+            return
+        name = base + ".ATR"
     image = directory.rstrip("/") + "/" + name
     st, entries = list_dir(p, sid, directory)
     found = [e for e in entries if e[0] == name]
     p.check(f"listing of {directory} shows the virtual image {name}", st == 0 and len(found) == 1 and not found[0][1],
             f"{status_name(st)}, {len(entries)} entries")
+    if inverse is not None:
+        p.check(f"the image name is {'in inverse video' if inverse else 'plain'}", (name in INVERSE_NAMES) == inverse,
+                "inverse" if name in INVERSE_NAMES else "plain")
     st_s, info = stat(p, sid, image)
     listed = found[0][2] if found else None
     p.check("STAT of the image: regular read-only file, same size as listed",
@@ -609,7 +639,7 @@ def legacy_checks(p, sid, write_enabled):
             st_r, d = simple_cmd(p, sid, CMD_READDIR, bytes([h]))
             if st_r != 0:
                 break
-            names.append(d[:d.index(b"\0")].decode("utf-8", "replace"))
+            names.append(name_text(d[:d.index(b"\0")]))
         st_x, hx, _ = opendirx(p, sid, "/", diropt=0x02)  # hidden entries too, as READDIR shows them
         x_names = [e[0] for e in read_all(p, sid, hx)[0]] if st_x == 0 else []
         simple_cmd(p, sid, CMD_CLOSEDIR, bytes([hx])) if st_x == 0 else None
@@ -756,7 +786,9 @@ def main():
                     help=f"the server runs with --write: test writing (creates/overwrites {PROBE_FILE})")
     ap.add_argument("--atr", metavar="DIR",
                     help="the server runs with --atr: check the virtual image in DIR (a directory with files)")
-    ap.add_argument("--atr-name", default="FUJISHARE.ATR", help="image name given to the server (--atr-name)")
+    ap.add_argument("--atr-inverse", action=argparse.BooleanOptionalAction, default=None,
+                    help="with --atr: the image name must come in inverse video (--no-atr-inverse: plain)")
+    ap.add_argument("--atr-name", help="the image's name (default: DIR's name + .ATR, as the server names it)")
     ap.add_argument("--names-check", nargs=2, metavar=("MODE", "DIR"),
                     help="check name mapping in DIR: MODE is 83, atascii, ascii or utf8 (as the server's --charset/--names)")
     ap.add_argument("--maxlen", type=int, help="with --names-check: the server's --maxlen")
@@ -816,7 +848,7 @@ def main():
     if args.names_check:
         names_checks(p, sid, args.names_check[1], args.names_check[0], args.maxlen)
     if args.atr:
-        atr_checks(p, sid, args.atr, args.atr_name, args.write or args.delete)
+        atr_checks(p, sid, args.atr, args.atr_name, args.write or args.delete, args.atr_inverse)
     if args.write or args.delete:
         write_checks(p, sid)
         tree_checks(p, sid, args.delete)

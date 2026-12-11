@@ -1,9 +1,10 @@
 namespace FujiShare.FileSystem.Atr;
 
 /// <summary>
-/// With --atr every directory of the share shows one more, read-only file (FUJISHARE.ATR by default):
-/// a disk image holding the directory's files (not its subdirectories), so an Atari DOS can use them
-/// after FujiNet mounts the image. A real file of the same name takes precedence.
+/// With --atr every directory of the share shows one more, read-only file named after the directory
+/// (GAMES.ATR in GAMES; --atr-name gives one name for all): a disk image holding the directory's files
+/// (not its subdirectories), so an Atari DOS can use them after FujiNet mounts the image. If a real
+/// entry already has that name, the image is numbered (GAMES1.ATR), so a real file never hides it.
 ///
 /// An image is built when it is listed, STAT-ed or opened, and kept for a few seconds so that the
 /// STAT and OPEN which follow a listing see the same image. An open handle keeps its own image.
@@ -16,18 +17,99 @@ public sealed class VirtualAtr(Options options, PathResolver paths)
     private readonly string[] _filters = (options.AtrFilter ?? "")
         .Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    public bool Enabled => options.Atr;
-    public string Name => options.AtrName;
+    /// <summary>
+    /// Disk and cassette images, left out of an image unless --atr-filter names them: an Atari DOS cannot
+    /// use a disk image stored as a file, and one would rarely fit on the disk anyway.
+    /// </summary>
+    public static readonly string[] MediaExtensions = [".ATR", ".ATX", ".XFD", ".DCM", ".PRO", ".CAS"];
 
-    public bool IsImageName(string name) => string.Equals(name, options.AtrName, StringComparison.OrdinalIgnoreCase);
+    private static bool IsMediaImage(string name) =>
+        MediaExtensions.Contains(Path.GetExtension(name), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Name used when the directory has no usable name (the Unix root, a name of dots only).</summary>
+    public const string FallbackName = "FUJISHARE.ATR";
+
+    private readonly Dictionary<string, (DateTime DirTime, string Name)> _names = new(StringComparer.Ordinal);
+
+    public bool Enabled => options.Atr;
+
+    /// <summary>
+    /// The image's name (as on the host, before name mapping) in a directory: --atr-name, else the
+    /// directory's name + ".ATR" (in the root: the shared folder's name, a drive's letter). If a real entry already has
+    /// that name, ignoring case, a number is added: GAMES1.ATR, GAMES2.ATR...
+    /// </summary>
+    public string NameFor(string directory)
+    {
+        DateTime dirTime;
+        try { dirTime = Directory.GetLastWriteTimeUtc(directory); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { dirTime = default; }
+        lock (_lock)
+            if (_names.TryGetValue(directory, out var hit) && hit.DirTime == dirTime && dirTime != default)
+                return hit.Name;
+
+        string stem, ext;
+        if (options.AtrName is { } fixedName)
+        {
+            stem = Path.GetFileNameWithoutExtension(fixedName);
+            ext = Path.GetExtension(fixedName);
+        }
+        else
+        {
+            stem = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)).Trim().TrimStart('.');
+            if (stem.Length == 0)
+                stem = RootName(directory);
+            ext = ".ATR";
+        }
+        if (stem.Length == 0)
+        {
+            stem = Path.GetFileNameWithoutExtension(FallbackName);
+            ext = Path.GetExtension(FallbackName);
+        }
+
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+                taken.Add(entry.Name);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+
+        string name = stem + ext;
+        for (int n = 1; taken.Contains(name); n++)
+            name = $"{stem}{n}{ext}";
+
+        lock (_lock)
+        {
+            if (_names.Count > 1000) _names.Clear();
+            _names[directory] = (dirTime, name);
+        }
+        return name;
+    }
+
+    /// <summary>
+    /// A name for a root directory, which has no name of its own: the drive letter on Windows (D:\ -> "D"),
+    /// the share name of a network path (\\server\atari -> "atari"); "" for the Unix root.
+    /// </summary>
+    private static string RootName(string directory)
+    {
+        // TrimEndingDirectorySeparator keeps the separator of a root (D:\), so trim it here.
+        string root = (Path.GetPathRoot(directory) ?? "").TrimEnd('\\', '/');
+        if (root.Length == 2 && root[1] == ':' && char.IsAsciiLetter(root[0]))
+            return char.ToUpperInvariant(root[0]).ToString();
+        int sep = root.LastIndexOfAny(['\\', '/']);
+        return sep >= 0 && sep < root.Length - 1 ? root[(sep + 1)..].Trim().TrimStart('.') : "";
+    }
 
     /// <summary>The image for a resolved path that names the virtual file and is not a real file or directory.</summary>
     public AtrImage? ForPath(string fullPath)
     {
-        if (!Enabled || !IsImageName(Path.GetFileName(fullPath)) || Path.Exists(fullPath))
+        if (!Enabled || Path.Exists(fullPath))
             return null;
         string? dir = Path.GetDirectoryName(fullPath);
-        return dir is not null && Directory.Exists(dir) ? ForDirectory(dir) : null;
+        if (dir is null || !Directory.Exists(dir) ||
+            !string.Equals(Path.GetFileName(fullPath), NameFor(dir), StringComparison.OrdinalIgnoreCase))
+            return null;
+        return ForDirectory(dir);
     }
 
     /// <summary>The image of a directory, or null when there are no files to put in one.</summary>
@@ -57,8 +139,9 @@ public sealed class VirtualAtr(Options options, PathResolver paths)
             return null;
 
         var candidates = entries
-            .Where(e => !IsImageName(e.HostName))
-            .Where(e => _filters.Length == 0 || _filters.Any(f => DirectoryListing.WildcardMatch(e.HostName, f)))
+            .Where(e => _filters.Length == 0
+                ? !IsMediaImage(e.HostName)
+                : _filters.Any(f => DirectoryListing.WildcardMatch(e.HostName, f)))
             .Select(e => new AtrCandidate(Path.Combine(directory, e.HostName), e.HostName, e.Size,
                 DateTime.UnixEpoch.AddSeconds(e.MTime)))
             .ToList();

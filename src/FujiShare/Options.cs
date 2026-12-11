@@ -17,6 +17,9 @@ public sealed class Options
     public string RootDirectory { get; private set; } = "";
     public int Port { get; private set; } = TnfsConst.DefaultPort;
     public bool Tcp { get; private set; } = true;
+
+    /// <summary>--atr image names in inverse video on the Atari (with --charset atascii).</summary>
+    public bool AtrInverse { get; private set; } = true;
     public bool Write { get; private set; }
     public bool AllowDelete { get; private set; }
     public string? AuthUser { get; private set; }
@@ -42,7 +45,8 @@ public sealed class Options
 
     // Virtual ATR image
     public bool Atr { get; private set; }
-    public string AtrName { get; private set; } = "FUJISHARE.ATR";
+    /// <summary>One image name for every directory; null = named after the directory.</summary>
+    public string? AtrName { get; private set; }
     public AtrFormat AtrFormat { get; private set; } = AtrFormat.Auto;
     public AtrDensity AtrDensity { get; private set; } = AtrDensity.Auto;
     public string? AtrFilter { get; private set; }
@@ -80,6 +84,7 @@ public sealed class Options
 
                 case "-p": case "--port": o.Port = ParseInt(arg, Value(), 1, 65535); break;
                 case "--no-tcp": o.Tcp = false; break;
+                case "--atr-plain": o.AtrInverse = false; break;
                 case "-w": case "--write": o.Write = true; break;
                 case "--allow-delete": o.AllowDelete = true; break;
                 case "-a": case "--auth":
@@ -141,8 +146,8 @@ public sealed class Options
             throw new OptionsException("--maxlen applies to long names; --names 83 is 8.3 already.");
         if (o.AtrDensity == AtrDensity.D512 && o.AtrFormat is AtrFormat.Dos2 or AtrFormat.MyDos)
             throw new OptionsException("--atr-density 512 needs --atr-format sparta (or auto).");
-        if (o.AtrName.Length == 0 || o.AtrName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-            o.AtrName.Contains('/') || o.AtrName is "." or "..")
+        if (o.AtrName is { } atrName && (atrName.Trim().Length == 0 || atrName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            atrName.Contains('/') || atrName is "." or ".."))
             throw new OptionsException($"--atr-name: not a valid file name: '{o.AtrName}'.");
 
         o.RootDirectory = root;
@@ -193,11 +198,16 @@ public sealed class Options
 
         Virtual ATR image (read-only):
               --atr               show in every directory a disk image of its files
-              --atr-name NAME     image name (default FUJISHARE.ATR)
+              --atr-name NAME     one image name for every directory (default:
+                                  the directory's name, GAMES.ATR in GAMES)
               --atr-format auto|dos2|mydos|sparta   file system (default auto: DOS 2
                                   if the files fit, otherwise SpartaDOS)
               --atr-density auto|sd|ed|dd|512       sector density (default auto)
+              --atr-plain         image name in normal video on the Atari
+                                  (default: inverse, with --charset atascii)
               --atr-filter "*.XEX;*.COM"            include only matching files
+                                  (default: all but disk and cassette images,
+                                  .ATR .ATX .XFD .DCM .PRO .CAS)
 
         Logging:
           -v, --verbose           debug output

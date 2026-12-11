@@ -21,7 +21,15 @@ public sealed class IncomingMessage
 public sealed class CommandProcessor(Options options, PathResolver paths)
 {
     private readonly SessionManager _sessions = new();
-    private readonly VirtualAtr _atr = new(options, paths);
+    private readonly VirtualAtr _atr = CreateVirtualAtr(options, paths);
+
+    /// <summary>The --atr images; the path resolver learns their names so that clients can open them.</summary>
+    private static VirtualAtr CreateVirtualAtr(Options options, PathResolver paths)
+    {
+        var atr = new VirtualAtr(options, paths);
+        paths.VirtualName = atr.Enabled ? atr.NameFor : null;
+        return atr;
+    }
 
     public int ActiveSessions => _sessions.Count;
 
@@ -193,7 +201,7 @@ public sealed class CommandProcessor(Options options, PathResolver paths)
 
         var options = new DirListOptions(dirOpts, sortOpts, maxResults, pattern.Length > 0 ? pattern : null);
         status = DirectoryListing.Load(fullPath, paths, options, out var entries,
-            _atr.Enabled ? () => VirtualImageEntry(fullPath) : null, _atr.Enabled ? _atr.Name : null);
+            _atr.Enabled ? () => VirtualImageEntry(fullPath) : null, _atr.Enabled ? _atr.NameFor(fullPath) : null);
         if (status != TnfsStatus.Success)
             return Reply(request, session, message, status, detail);
 
@@ -208,7 +216,7 @@ public sealed class CommandProcessor(Options options, PathResolver paths)
             $"handle {handle}, {entries.Count} entries");
     }
 
-    private static byte[] HandleReadDirX(TnfsRequest request, Session session, IncomingMessage message)
+    private byte[] HandleReadDirX(TnfsRequest request, Session session, IncomingMessage message)
     {
         // handle (1), count (1; 0 = as many as fit)
         if (request.Payload.Length != 2 || session.GetDirectory(request.Payload[0]) is not { } dir)
@@ -230,7 +238,7 @@ public sealed class CommandProcessor(Options options, PathResolver paths)
         while (dir.Position < dir.Entries.Count && (wanted == 0 || count < wanted))
         {
             var e = dir.Entries[dir.Position];
-            byte[] name = TnfsText.Encoding.GetBytes(e.Name);
+            byte[] name = EncodeName(e);
             if (13 + name.Length + 1 > w.Remaining) break;
             w.WriteByte(e.Flags);
             w.WriteUInt32(e.Size);
@@ -268,7 +276,7 @@ public sealed class CommandProcessor(Options options, PathResolver paths)
 
         var listOptions = new DirListOptions(DirectoryListing.OptNoSkipHidden, 0, 0, null);
         status = DirectoryListing.Load(fullPath, paths, listOptions, out var entries,
-            _atr.Enabled ? () => VirtualImageEntry(fullPath) : null, _atr.Enabled ? _atr.Name : null);
+            _atr.Enabled ? () => VirtualImageEntry(fullPath) : null, _atr.Enabled ? _atr.NameFor(fullPath) : null);
         if (status != TnfsStatus.Success)
             return Reply(request, session, message, status, detail);
         entries.InsertRange(0, [new DirEntry(".", true, 0, 0, 0), new DirEntry("..", true, 0, 0, 0)]);
@@ -282,7 +290,7 @@ public sealed class CommandProcessor(Options options, PathResolver paths)
     }
 
     /// <summary>Old-style READDIR: handle (1), reply one name\0; EOF after the last.</summary>
-    private static byte[] HandleReadDir(TnfsRequest request, Session session, IncomingMessage message)
+    private byte[] HandleReadDir(TnfsRequest request, Session session, IncomingMessage message)
     {
         if (request.Payload.Length != 1 || session.GetDirectory(request.Payload[0]) is not { } dir)
             return Reply(request, session, message, TnfsStatus.EBADF, HandleText(request));
@@ -290,8 +298,9 @@ public sealed class CommandProcessor(Options options, PathResolver paths)
         if (dir.Position >= dir.Entries.Count)
             return Reply(request, session, message, TnfsStatus.EOF, detail, level: 2);
         var w = new PayloadWriter();
-        string name = dir.Entries[dir.Position++].Name;
-        w.WriteCString(TnfsText.Encoding.GetBytes(name));
+        var entry = dir.Entries[dir.Position++];
+        string name = entry.Name;
+        w.WriteCString(EncodeName(entry));
         return Reply(request, session, message, TnfsStatus.Success, detail, w.Data, $"\"{name}\"", level: 2);
     }
 
@@ -668,7 +677,27 @@ public sealed class CommandProcessor(Options options, PathResolver paths)
         var image = _atr.ForDirectory(directory);
         if (image is null) return null;
         uint time = DirectoryListing.UnixTime(image.MTimeUtc);
-        return new DirEntry(_atr.Name, false, (uint)image.Length, time, time);
+        return new DirEntry(_atr.NameFor(directory), false, (uint)image.Length, time, time) { IsVirtual = true };
+    }
+
+    /// <summary>
+    /// A listed name as sent. With --charset atascii the --atr image's name, without its extension, is in
+    /// inverse video, so it stands out on the Atari; the extension stays plain because FujiNet tells disk
+    /// types by it. An inverse character goes out as its screen code + 0x80, which is how FujiNet CONFIG
+    /// shows it; a client sends the name back as listed, and the ATASCII decoding turns such bytes back
+    /// into the characters, so the inverse name opens the image like the plain one.
+    /// </summary>
+    private byte[] EncodeName(DirEntry entry)
+    {
+        byte[] bytes = TnfsText.Encoding.GetBytes(entry.Name);
+        if (entry.IsVirtual && options.AtrInverse && options.Charset == NameCharset.Atascii)
+        {
+            int dot = entry.Name.LastIndexOf('.');
+            int end = dot > 0 ? dot : bytes.Length;
+            for (int i = 0; i < end; i++)
+                bytes[i] = (byte)(TnfsText.AtasciiToScreen(bytes[i]) | 0x80);
+        }
+        return bytes;
     }
 
     private static byte[] StatVirtual(TnfsRequest request, Session session, IncomingMessage message, string detail, AtrImage image)

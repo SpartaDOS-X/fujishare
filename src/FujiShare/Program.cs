@@ -81,12 +81,11 @@ Log.Info($"Access   {(options.Write ? (options.AllowDelete ? "read/write/delete"
 if (options.Write && options.AuthUser is null)
     Log.Warn("Writing is allowed without a login: anyone who can reach this port can change files here (see --auth).");
 if (options.Atr)
-    Log.Info($"Image    {options.AtrName} in every directory ({options.AtrFormat.ToString().ToLowerInvariant()}, " +
+    Log.Info($"Image    {options.AtrName ?? "<directory name>.ATR"} in every directory ({options.AtrFormat.ToString().ToLowerInvariant()}, " +
              $"{options.AtrDensity.ToString().ToLowerInvariant().Replace("d512", "512")}" +
              $"{(options.AtrFilter is not null ? $", files {options.AtrFilter}" : "")}), read-only");
 var names = new NameMapper(options);
 paths.Names = names;
-paths.VirtualName = options.Atr ? options.AtrName : null;
 TnfsText.Configure(options.Charset);
 Log.Info($"Names    {(options.Names == NameMode.Short83 ? "8.3" : "long")}, " +
          $"case {options.EffectiveCase.ToString().ToLowerInvariant()}, {options.Charset.ToString().ToLowerInvariant()}" +

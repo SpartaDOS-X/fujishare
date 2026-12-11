@@ -194,7 +194,7 @@ public static class SpartaImageBuilder
         b[20] = (byte)nextFree; b[21] = (byte)(nextFree >> 8);  // next free directory sector
 
         var vol = new StringBuilder();
-        foreach (char c in volumeName.ToUpperInvariant())
+        foreach (char c in volumeName.Select(FileSystem.Transliteration.ToBase).Select(char.ToUpperInvariant))
             if (vol.Length < 8 && (char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c))) vol.Append(c);
         if (vol.Length == 0) vol.Append("FUJISHAR");
         Encoding.ASCII.GetBytes(vol.ToString().PadRight(8)).CopyTo(b, 22);

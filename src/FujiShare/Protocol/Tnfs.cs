@@ -92,6 +92,26 @@ public static class TnfsText
         _ => new AtasciiEncoding(),
     };
 
+    /// <summary>
+    /// An ATASCII character (0x00-0x7F) as an Atari screen code ("internal" code): what goes into screen memory.
+    /// FujiNet CONFIG converts name bytes below 0x80 from ATASCII to screen codes and puts bytes from 0x80 up on
+    /// the screen unchanged, so an inverse character is sent as its screen code + 0x80.
+    /// </summary>
+    public static byte AtasciiToScreen(byte c) => c switch
+    {
+        < 0x20 => (byte)(c + 0x40),
+        < 0x60 => (byte)(c - 0x20),
+        _ => c,
+    };
+
+    /// <summary>The ATASCII character of a screen code (0x00-0x7F); the reverse of <see cref="AtasciiToScreen"/>.</summary>
+    public static byte ScreenToAtascii(byte s) => s switch
+    {
+        < 0x40 => (byte)(s + 0x20),
+        < 0x60 => (byte)(s - 0x40),
+        _ => s,
+    };
+
     private sealed class AtasciiEncoding : Encoding
     {
         public override int GetByteCount(char[] chars, int index, int count) => count;
@@ -107,7 +127,11 @@ public static class TnfsText
         public override int GetCharCount(byte[] bytes, int index, int count) => count;
         public override int GetChars(byte[] bytes, int byteIndex, int byteCount, char[] chars, int charIndex)
         {
-            for (int i = 0; i < byteCount; i++) chars[charIndex + i] = (char)(bytes[byteIndex + i] & 0x7F);
+            for (int i = 0; i < byteCount; i++)
+            {
+                byte b = bytes[byteIndex + i];
+                chars[charIndex + i] = b < 0x80 ? (char)b : (char)TnfsText.ScreenToAtascii((byte)(b & 0x7F));
+            }
             return byteCount;
         }
         public override int GetMaxByteCount(int charCount) => charCount;

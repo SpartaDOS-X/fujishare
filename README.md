@@ -16,8 +16,8 @@ the folder and the Atari sees it at once.
   assembler and load it on the Atari a second later, without copying anything.
 - **Saving from the Atari** (`-w`, with a password `-a user:pass`): mount disk images read/write,
   keep high scores and documents, copy files from the Atari to your computer.
-- **Plain files usable from Atari DOS** (`--atr`): every folder also shows `FUJISHARE.ATR`, a disk
-  image built on the fly from its files (Atari DOS 2.0S/2.5, MyDOS or SpartaDOS). Mount it as D2: and
+- **Plain files usable from Atari DOS** (`--atr`): every folder also shows a disk image named
+  after it (`GAMES.ATR` in `GAMES`), built on the fly from its files (Atari DOS 2.0S/2.5, MyDOS or SpartaDOS). Mount it as D2: and
   `.XEX`, `.BAS` or text files from your computer are ready to `LOAD` or copy.
 - **Names an Atari can show**: Polish and other accented letters lose their accents, characters that
   would show as graphics are replaced, and `--names 83` gives DOS-style `GAMENAME.XEX` names; the files
@@ -28,7 +28,7 @@ the folder and the Atari sees it at once.
 ```
 fujishare .                        # share the current folder, read-only
 fujishare -w -a atari:secret .     # let the Atari write too, with a user name and password
-fujishare --atr .                  # also show FUJISHARE.ATR, a disk image of each folder's files
+fujishare --atr .                  # also show GAMES.ATR in GAMES...: a disk image of each folder's files
 ```
 
 fujishare prints the address to enter in a FujiNet **host slot** (`FujiNet  192.168.31.154`).
@@ -128,24 +128,38 @@ sees can be used to open, stat, rename or delete that file, and a name sent that
 
 ### Virtual disk image (`--atr`)
 
-With `--atr` every directory that holds files also shows `FUJISHARE.ATR` (`--atr-name`): a disk image
-of that directory's files, built when it is listed or opened. Mount it in FujiNet like any ATR and an
-Atari DOS sees the files. The image is read-only (opening it for writing answers `EROFS`) and holds
-the directory's own files, not its subdirectories: each subdirectory has its own image.
+With `--atr` every directory that holds files also shows a disk image named after the directory:
+`GAMES.ATR` in `GAMES`, and in the root the shared folder's name (`fujishare --atr "D:\Atari"` shows
+`Atari.ATR`, `fujishare --atr .` the current folder's name; a drive root shows its letter, `D.ATR`
+for `D:\`, a network share its share name, and the Unix root `/` shows `FUJISHARE.ATR`). The name is
+mapped like any other (`--names 83`: `Gry zręcznościowe` → `GRYZRECZ.ATR`). `--atr-name NAME` gives
+one name for every directory instead. The image holds that directory's files, built when it is
+listed or opened. Mount it in FujiNet like any ATR and an Atari DOS sees the files. The image is
+read-only (opening it for writing answers `EROFS`) and holds the directory's own files, not its
+subdirectories: each subdirectory has its own image.
 
 - `--atr-format auto` (default): Atari DOS 2.0S if all files fit (64 files, 707 sectors), else
   DOS 2.5 enhanced density, else SpartaDOS (256-byte sectors, or 512 if that holds more).
   `dos2` (2.0S, 2.5 with `--atr-density ed`, 2.0D with `dd`), `mydos` (up to 64 files, up to 16 MB)
   and `sparta` (any number of files, up to 16 MB each, the image up to 32 MB) choose one.
-- `--atr-filter "*.XEX;*.COM"` takes only matching files. Hidden and system files are left out,
-  as in listings; files that do not fit are left out and named in the `-v` log.
+- Disk and cassette images (`.ATR`, `.ATX`, `.XFD`, `.DCM`, `.PRO`, `.CAS`) are left out: a DOS
+  cannot use them as files, and they would rarely fit. A folder holding only images shows no image.
+- `--atr-filter "*.XEX;*.COM"` takes only matching files instead (it may name images too:
+  `"*.ATR;*.XEX"`). Hidden and system files are left out, as in listings; files that do not fit are
+  left out and named in the `-v` log.
 - Names become 8.3 in upper case: accents dropped (`zażółć.txt` → `ZAZOLC.TXT`), other characters
   removed, a clash numbered (`GAMEWITH.XEX`, `GAMEWIT1.XEX`). DOS 2 and MyDOS names start with a letter.
 - The image carries no DOS: booting from it shows BOOT ERROR. Boot a DOS from another drive and use
   the image as D2: (or boot SpartaDOS X from its cartridge).
 - An image is built from a snapshot of the directory and kept 5 seconds; a file opened by DOS reads the
   current contents of the host file, so do not change files while the image is mounted.
-- A real file with the image's name takes precedence.
+- With `--charset atascii` (default) the image's name, not its extension, is sent in inverse video,
+  so it stands out in FujiNet CONFIG (`GAMES.ATR` with `GAMES` inverse). The characters go out as
+  screen codes + 0x80, as CONFIG puts such bytes on the screen unchanged; the name a client sends
+  back is turned back into the plain name, so the image opens either way. Other programs and the
+  FujiNet web page show these characters as other symbols. `--atr-plain` sends the name plain.
+- If a real file or folder already has the image's name, the image is numbered: a folder `Draconus`
+  holding `Draconus.atr` shows `Draconus1.ATR` as its image, so no real file is hidden.
 
 ### Testing
 
@@ -159,9 +173,9 @@ python3 tools/tnfs_probe.py --list / --list /GAMES   # also print directory list
 python3 tools/tnfs_probe.py --get /GAMES/GAME.ATR    # read a file, print its size and SHA-256
 python3 tools/tnfs_probe.py --write          # server started with --write; writes /_PROBE.TMP
 python3 tools/tnfs_probe.py --write --delete # server with --write --allow-delete (test directory is removed)
-python3 tools/tnfs_probe.py --atr /GAMES     # server with --atr: check the image in /GAMES
+python3 tools/tnfs_probe.py --atr /GAMES     # server with --atr: check the image GAMES.ATR in /GAMES
 python3 tools/tnfs_probe.py --names-check 83 /   # server with --names 83: names valid, unique, each opens its file
-python3 tools/tnfs_probe.py --get /GAMES/FUJISHARE.ATR=games.atr   # save a file locally
+python3 tools/tnfs_probe.py --get /GAMES/GAMES.ATR=games.atr   # save a file locally
 ```
 
 `tools/ci_test.sh PATH-TO-fujishare` runs the probe against the server in the main configurations

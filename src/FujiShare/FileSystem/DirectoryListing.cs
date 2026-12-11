@@ -8,6 +8,9 @@ public sealed record DirEntry(string Name, bool IsDirectory, uint Size, uint MTi
     /// <summary>The name on disk; <see cref="Name"/> is the one clients see (they differ with name mapping).</summary>
     public string HostName { get; init; } = Name;
 
+    /// <summary>The --atr image: listed, but not on disk.</summary>
+    public bool IsVirtual { get; init; }
+
     /// <summary>READDIRX entry flags: 0x01 directory, 0x02 hidden, 0x04 special.</summary>
     public byte Flags => (byte)((IsDirectory ? 0x01 : 0) | (IsHidden ? 0x02 : 0) | (IsSpecial ? 0x04 : 0));
 }

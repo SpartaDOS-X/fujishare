@@ -19,13 +19,13 @@ public sealed class PathResolver
     /// <summary>Name mapping (--names, --case, --charset, --maxlen); null or inactive = names as on disk.</summary>
     public NameMapper? Names { get; set; }
 
-    /// <summary>The --atr image name, listed in every directory without being on disk; null without --atr.</summary>
-    public string? VirtualName { get; set; }
+    /// <summary>The --atr image name of a directory, listed there without being on disk; null without --atr.</summary>
+    public Func<string, string>? VirtualName { get; set; }
 
     /// <summary>The host entry a client name stands for: by the name table, else ignoring case. Null if none.</summary>
     private string? FindEntry(string directory, string name)
     {
-        if (Names?.ForDirectory(directory, VirtualName)?.Host(name) is { } host)
+        if (Names?.ForDirectory(directory, VirtualName?.Invoke(directory))?.Host(name) is { } host)
             return Path.Combine(directory, host);
         return FindIgnoreCase(directory, name);
     }

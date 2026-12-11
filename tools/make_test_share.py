@@ -45,6 +45,10 @@ def main() -> None:
         write(os.path.join(games, f"GAME_WITH_A_LONG_NAME_{i:02}.XEX"), data(10 + i, 700 * i))
     write(os.path.join(games, "SCORES.TXT"), b"1000\n")
 
+    # A folder holding a disk image of its own name: the --atr image there is Demo1.ATR.
+    write(os.path.join(root, "Demo", "Demo.ATR"), data(20, 92176))
+    write(os.path.join(root, "Demo", "DEMO.XEX"), data(21, 5000))
+
     # Names for the name mapping checks.
     for i, name in enumerate(["zażółć.txt", "zazolc.txt", "a{b}.txt", "a(b).txt", "tilde~name.txt",
                               "back`tick.txt", "café crème.doc", "multi.part.name.gz", "no ext",

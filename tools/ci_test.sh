@@ -44,9 +44,13 @@ run() {
 
 run "" ""
 run "--write --allow-delete" "--write --delete"
-run "--atr" "--atr /GAMES"
-run "--names 83 --atr" "--names-check 83 / --atr /GAMES --atr-name FUJISHAR.ATR"
+run "--atr" "--atr /GAMES --atr-inverse"
+run "--names 83 --atr" "--names-check 83 / --atr /GAMES"
+run "--atr" "--atr /Demo --atr-name Demo1.ATR"          # a real Demo.ATR there: the image is numbered
+run "--atr --atr-name FUJISHARE.ATR" "--atr /GAMES --atr-name FUJISHARE.ATR"
 run "--charset utf8" "--names-check utf8 /"
+run "--atr --atr-plain" "--atr /GAMES --no-atr-inverse"
+run "--atr --charset utf8" "--atr /GAMES --no-atr-inverse"
 
 if [ $failed -ne 0 ]; then echo "Some checks failed."; exit 1; fi
 echo "All configurations passed."
