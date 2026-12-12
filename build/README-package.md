@@ -50,11 +50,26 @@ fujishare --atr --atr-filter "*.XEX;*.COM" .      # only programs
 
 The image is Atari DOS 2.0S when the files fit (64 files, about 88 KB), DOS 2.5 enhanced density
 when they fit there, and SpartaDOS otherwise (any number of files, up to 32 MB). Choose one with
-`--atr-format dos2|mydos|sparta`. The image is read-only and has no DOS on it: booting from it gives
-BOOT ERROR. Disk and cassette images in the folder (`.ATR`, `.XFD`, `.CAS`...) are not put in it
-(name them in `--atr-filter` if you want them). Each subfolder has its own image; if a folder
-already holds a file of the image's name (`Draconus.atr` in `Draconus`), the image is numbered
-(`Draconus1.ATR`). Do not change the files while the image is mounted.
+`--atr-format dos2|mydos|sparta`. The image has no DOS on it: booting from it gives BOOT ERROR.
+Disk and cassette images in the folder (`.ATR`, `.XFD`, `.CAS`...) are not put in it (name them in
+`--atr-filter` if you want them). Each subfolder has its own image; if a folder already holds a file
+of the image's name (`Draconus.atr` in `Draconus`), the image is numbered (`Draconus1.ATR`).
+
+The image shows the folder as it was when you mounted it; mount it again to see newer files.
+
+**You can let the Atari write to it, too.** The files in your folder never change; choose what
+happens to the changes when you mount the image R/W:
+
+```
+fujishare --atr .                       # writing to the image fails (the safe default)
+fujishare --atr --atr-write memory .    # the Atari can write; the changes are gone when you unmount
+fujishare --atr --atr-write save .      # ...and a changed image is saved as an ATR file
+```
+
+With `save` the changed image appears next to it, named after it and the time
+(`GAMES-20261212-153012.ATR`), a few seconds after the Atari stops writing: mount it later or open
+it in an ATR tool to take the files out. `--atr-save D:\Atari\Saved` puts these files in another
+folder.
 
 **Play and load from your folder** (read-only, the safe default):
 

@@ -83,7 +83,13 @@ if (options.Write && options.AuthUser is null)
 if (options.Atr)
     Log.Info($"Image    {options.AtrName ?? "<directory name>.ATR"} in every directory ({options.AtrFormat.ToString().ToLowerInvariant()}, " +
              $"{options.AtrDensity.ToString().ToLowerInvariant().Replace("d512", "512")}" +
-             $"{(options.AtrFilter is not null ? $", files {options.AtrFilter}" : "")}), read-only");
+             $"{(options.AtrFilter is not null ? $", files {options.AtrFilter}" : "")}); " +
+             options.AtrWrite switch
+             {
+                 AtrWrite.Memory => "writable, changes kept in memory only",
+                 AtrWrite.Save => $"writable, changes saved as ATR files in {options.AtrSave ?? "the image's folder"}",
+                 _ => "read-only (see --atr-write)",
+             });
 var names = new NameMapper(options);
 paths.Names = names;
 TnfsText.Configure(options.Charset);

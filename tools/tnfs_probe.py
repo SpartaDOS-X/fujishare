@@ -19,6 +19,7 @@ Examples:
 """
 import argparse
 import hashlib
+import re
 import socket
 import struct
 import sys
@@ -450,9 +451,10 @@ def file_checks(p, sid, get_paths, write_enabled=False):
     st, _ = stat(p, sid, "/NO_SUCH_FILE_42")
     p.check("STAT missing file -> ENOENT", st == 0x02, status_name(st))
 
-    # Test on the largest file in the root directory.
+    # Test on the largest file in the root directory; not an .ATR, which may be the --atr image.
     st, h, _ = opendirx(p, sid, "/", diropt=0x20)  # files only
     entries, _ = read_all(p, sid, h) if st == 0 else ([], [])
+    entries = [e for e in entries if not e[0].upper().endswith(".ATR")]
     simple_cmd(p, sid, CMD_CLOSEDIR, bytes([h])) if st == 0 else None
     if not entries:
         print("[SKIP] file checks: no files in /")
@@ -572,7 +574,7 @@ def list_dir(p, sid, path):
     return 0, entries
 
 
-def atr_checks(p, sid, directory, name, write_enabled, inverse=None):
+def atr_checks(p, sid, directory, name, write_enabled, inverse=None, atr_write="off", delete=False):
     """--atr DIR: the server runs with --atr; DIR holds files, so it shows a virtual image NAME
     (by default named after DIR: /GAMES -> GAMES.ATR)."""
     if name is None:
@@ -611,18 +613,122 @@ def atr_checks(p, sid, directory, name, write_enabled, inverse=None):
         st_l, _ = lseek(p, sid, h, 0, 16 + 359 * 128)
         p.check("LSEEK into the image works", st_l == 0, status_name(st_l))
         simple_cmd(p, sid, CMD_CLOSE, bytes([h]))
-    for flags, label in ((O_RDWR, "read/write"), (O_WRONLY | O_CREAT | O_TRUNC, "write+create+trunc")):
-        st_w, h2 = open_file(p, sid, image, flags)
-        p.check(f"OPEN the image for {label} -> EROFS", st_w == 0x14, status_name(st_w))
+    st_w, h2 = open_file(p, sid, image, O_WRONLY | O_CREAT | O_TRUNC)
+    p.check("OPEN the image for write+create+trunc -> EROFS", st_w == 0x14, status_name(st_w))
+    if st_w == 0:
+        simple_cmd(p, sid, CMD_CLOSE, bytes([h2]))
+    st_e, h2 = open_file(p, sid, image, O_WRONLY | O_CREAT | O_EXCL)
+    p.check("OPEN the image with create+excl -> EEXIST", st_e == 0x0B, status_name(st_e))
+    if atr_write == "off":
+        st_w, h2 = open_file(p, sid, image, O_RDWR)
+        p.check("OPEN the image for read/write -> EROFS (--atr-write off)", st_w == 0x14, status_name(st_w))
         if st_w == 0:
             simple_cmd(p, sid, CMD_CLOSE, bytes([h2]))
-    st_e, h2 = open_file(p, sid, image, O_WRONLY | O_CREAT | O_EXCL)
-    if write_enabled:
-        p.check("OPEN the image with create+excl -> EEXIST", st_e == 0x0B, status_name(st_e))
-    else:
-        p.check("OPEN the image with create+excl -> EROFS (read-only share)", st_e == 0x14, status_name(st_e))
+    if listed:
+        if atr_write != "off":
+            atr_write_checks(p, sid, directory, name, listed, head, atr_write == "save", delete)
+        if write_enabled:
+            atr_snapshot_checks(p, sid, directory, image)
     st_m, _ = stat(p, sid, "/NO_SUCH_DIR_42/" + name)
     p.check("STAT of the image in a missing directory -> ENOENT", st_m == 0x02, status_name(st_m))
+
+
+def read_at(p, sid, h, offset, size):
+    lseek(p, sid, h, 0, offset)
+    return read_chunk(p, sid, h, size)[1]
+
+
+def read_whole(p, sid, h):
+    lseek(p, sid, h, 0, 0)
+    return read_file(p, sid, h)[1]
+
+
+def saved_images(p, sid, directory, name):
+    stem = re.escape(name.rsplit(".", 1)[0])
+    _, entries = list_dir(p, sid, directory)
+    return [e for e in entries if re.fullmatch(stem + r"-\d{8}-\d{6}(-\d+)?\.ATR", e[0])]
+
+
+def atr_write_checks(p, sid, directory, name, listed, head, saves, delete):
+    """The image opened read/write takes writes into its own copy in memory; a changed image is saved
+    as NAME-yyyyMMdd-HHmmss.ATR in DIR when SAVES (--atr-write save)."""
+    image = directory.rstrip("/") + "/" + name
+    before = saved_images(p, sid, directory, name)
+    off = listed - 256  # in the image's last sector, whatever its size
+    pattern = bytes((i * 7 + 1) & 0xFF for i in range(128))
+    st, h = open_file(p, sid, image, O_RDWR)
+    p.check("OPEN the image for read/write (writes go to memory)", st == 0, status_name(st))
+    if st != 0:
+        return
+    original = read_at(p, sid, h, off, 128)
+    lseek(p, sid, h, 0, off)
+    st_w, n, _ = write_chunk(p, sid, h, pattern)
+    back = read_at(p, sid, h, off, 128)
+    p.check("WRITE a sector of the image, READ it back", st_w == 0 and n == 128 and back == pattern,
+            f"{status_name(st_w)} {n}")
+    st_o, h2 = open_file(p, sid, image)
+    other = read_at(p, sid, h2, off, 128) if st_o == 0 else b""
+    p.check("another OPEN of the image does not see the write (its own copy)", st_o == 0 and other == original,
+            status_name(st_o))
+    if st_o == 0:
+        simple_cmd(p, sid, CMD_CLOSE, bytes([h2]))
+    lseek(p, sid, h, 0, 0)
+    st_hd, _, _ = write_chunk(p, sid, h, bytes(16))
+    p.check("WRITE over the ATR header -> refused", st_hd != 0, status_name(st_hd))
+    lseek(p, sid, h, 0, listed - 64)
+    st_end, _, _ = write_chunk(p, sid, h, bytes(128))
+    p.check("WRITE past the end of the image -> refused", st_end != 0, status_name(st_end))
+    st_c, _ = simple_cmd(p, sid, CMD_CLOSE, bytes([h]))
+    after = saved_images(p, sid, directory, name)
+    new = [e for e in after if e not in before]
+    if not saves:
+        p.check("the changed image is not saved as a file", st_c == 0 and not new, f"{[e[0] for e in new]}")
+    else:
+        ok = st_c == 0 and len(new) == 1 and new[0][2] == listed
+        saved = directory.rstrip("/") + "/" + new[0][0] if new else ""
+        st_r, data = read_back(p, sid, saved) if ok else (None, b"")
+        p.check("CLOSE saves the changed image: NAME-date-time.ATR, the write in it",
+                ok and st_r == 0 and data[:16] == head and data[off:off + 128] == pattern,
+                f"{[(e[0], e[2]) for e in new]}")
+        if delete and new:
+            path_cmd(p, sid, CMD_UNLINK, saved)
+    # Writing the same bytes back changes nothing: no file.
+    before = saved_images(p, sid, directory, name)
+    st, h = open_file(p, sid, image, O_RDWR)
+    if st == 0:
+        lseek(p, sid, h, 0, off)
+        write_chunk(p, sid, h, original)
+        simple_cmd(p, sid, CMD_CLOSE, bytes([h]))
+    p.check("rewriting a sector unchanged saves nothing", st == 0 and saved_images(p, sid, directory, name) == before,
+            status_name(st))
+
+
+def atr_snapshot_checks(p, sid, directory, image):
+    """An open image is a copy taken at OPEN: a file changing afterwards does not change it."""
+    _, entries = list_dir(p, sid, directory)
+    files = [e for e in entries if not e[1] and e[2] > 0 and e[0] != image.rsplit("/", 1)[-1]
+             and not e[0].upper().endswith(".ATR") and e[2] <= 512]
+    files.sort(key=lambda e: e[2])
+    if not files:
+        p.check("snapshot check: a file to change in " + directory, False)
+        return
+    target = directory.rstrip("/") + "/" + files[0][0]
+    st, original = read_back(p, sid, target)
+    st_o, h = open_file(p, sid, image)
+    if st != 0 or st_o != 0:
+        p.check("snapshot check: read the file and open the image", False, f"{status_name(st)}, {status_name(st_o)}")
+        return
+    first = read_whole(p, sid, h)
+    make_file(p, sid, target, bytes((b ^ 0x5A) for b in original))  # same length, other bytes
+    again = read_whole(p, sid, h)
+    st_n, h2 = open_file(p, sid, image)
+    fresh = read_whole(p, sid, h2) if st_n == 0 else b""
+    p.check(f"an open image keeps its contents when {files[0][0]} changes; a new OPEN sees the change",
+            again == first and st_n == 0 and len(fresh) == len(first) and fresh != first,
+            f"{len(first)} B")
+    for x in (h, h2):
+        simple_cmd(p, sid, CMD_CLOSE, bytes([x]))
+    make_file(p, sid, target, original)
 
 
 CMD_OPENDIR, CMD_READDIR, CMD_OPEN_OLD = 0x10, 0x11, 0x20
@@ -788,6 +894,8 @@ def main():
                     help="the server runs with --atr: check the virtual image in DIR (a directory with files)")
     ap.add_argument("--atr-inverse", action=argparse.BooleanOptionalAction, default=None,
                     help="with --atr: the image name must come in inverse video (--no-atr-inverse: plain)")
+    ap.add_argument("--atr-write", choices=("off", "memory", "save"), default="off",
+                    help="with --atr: the server's --atr-write (save: a changed image is saved in DIR)")
     ap.add_argument("--atr-name", help="the image's name (default: DIR's name + .ATR, as the server names it)")
     ap.add_argument("--names-check", nargs=2, metavar=("MODE", "DIR"),
                     help="check name mapping in DIR: MODE is 83, atascii, ascii or utf8 (as the server's --charset/--names)")
@@ -848,7 +956,8 @@ def main():
     if args.names_check:
         names_checks(p, sid, args.names_check[1], args.names_check[0], args.maxlen)
     if args.atr:
-        atr_checks(p, sid, args.atr, args.atr_name, args.write or args.delete, args.atr_inverse)
+        atr_checks(p, sid, args.atr, args.atr_name, args.write or args.delete, args.atr_inverse,
+                   args.atr_write, args.delete)
     if args.write or args.delete:
         write_checks(p, sid)
         tree_checks(p, sid, args.delete)

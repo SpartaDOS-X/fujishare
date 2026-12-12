@@ -6,8 +6,9 @@ namespace FujiShare.FileSystem.Atr;
 /// (not its subdirectories), so an Atari DOS can use them after FujiNet mounts the image. If a real
 /// entry already has that name, the image is numbered (GAMES1.ATR), so a real file never hides it.
 ///
-/// An image is built when it is listed, STAT-ed or opened, and kept for a few seconds so that the
-/// STAT and OPEN which follow a listing see the same image. An open handle keeps its own image.
+/// An image's layout is built when it is listed, STAT-ed or opened, and kept for a few seconds so that
+/// the STAT and OPEN which follow a listing see the same image. Opening it copies all its sectors into
+/// memory (<see cref="Open"/>): each open handle has its own copy, which the Atari may write to.
 /// </summary>
 public sealed class VirtualAtr(Options options, PathResolver paths)
 {
@@ -32,6 +33,54 @@ public sealed class VirtualAtr(Options options, PathResolver paths)
     private readonly Dictionary<string, (DateTime DirTime, string Name)> _names = new(StringComparer.Ordinal);
 
     public bool Enabled => options.Atr;
+
+    /// <summary>Memory all open images may take together; opening one more fails beyond it.</summary>
+    public const long MemoryLimit = 512L * 1024 * 1024;
+    private long _openBytes;
+
+    /// <summary>
+    /// Opens the image a path names (see <see cref="ForPath"/>): a copy of all its sectors, taken so that
+    /// a file changing meanwhile cannot leave it half old, half new (the layout is built again then).
+    /// Null if the path names no image; <paramref name="error"/> is set if it does but cannot be opened.
+    /// </summary>
+    public AtrDisk? Open(string fullPath, bool writable, out string? error)
+    {
+        error = null;
+        var image = ForPath(fullPath);
+        if (image is null) return null;
+        string dir = Path.GetDirectoryName(fullPath)!;
+
+        byte[] data = image.Snapshot(out bool stable);
+        for (int attempt = 1; !stable && attempt <= 3; attempt++)
+        {
+            Log.Debug($"Virtual image of {dir}: files changed while it was copied, building it again");
+            var again = Build(dir);
+            if (again is null) break;
+            image = again;
+            data = image.Snapshot(out stable);
+        }
+        if (!stable)
+            Log.Warn($"Virtual image of {dir}: files keep changing, the image may be inconsistent");
+        lock (_lock)
+            _cache[dir] = (DateTime.UtcNow, image);
+
+        long size = data.Length;
+        lock (_lock)
+        {
+            if (_openBytes + size > MemoryLimit)
+            {
+                error = $"open images would take more than {MemoryLimit / (1024 * 1024)} MB";
+                return null;
+            }
+            _openBytes += size;
+        }
+
+        string? saveDirectory = writable && options.AtrWrite == AtrWrite.Save ? options.AtrSave ?? dir : null;
+        return new AtrDisk(image, data, writable, Path.GetFileName(fullPath), saveDirectory, () =>
+        {
+            lock (_lock) _openBytes -= size;
+        });
+    }
 
     /// <summary>
     /// The image's name (as on the host, before name mapping) in a directory: --atr-name, else the

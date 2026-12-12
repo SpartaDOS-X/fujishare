@@ -51,6 +51,10 @@ run "--atr --atr-name FUJISHARE.ATR" "--atr /GAMES --atr-name FUJISHARE.ATR"
 run "--charset utf8" "--names-check utf8 /"
 run "--atr --atr-plain" "--atr /GAMES --no-atr-inverse"
 run "--atr --charset utf8" "--atr /GAMES --no-atr-inverse"
+run "--atr --atr-write memory" "--atr /GAMES --atr-write memory"
+run "--atr --write --allow-delete" "--atr /GAMES --write --delete"   # writing to the image is still refused
+run "--atr --write --allow-delete --atr-write memory" "--atr /GAMES --write --delete --atr-write memory"
+run "--atr --write --allow-delete --atr-write save" "--atr /GAMES --write --delete --atr-write save"
 
 if [ $failed -ne 0 ]; then echo "Some checks failed."; exit 1; fi
 echo "All configurations passed."

@@ -8,9 +8,10 @@ public sealed record AtrFile(string HostPath, string HostName, string AtariName,
 }
 
 /// <summary>
-/// A disk image (ATR) built from a directory. File system structures (boot sectors, VTOC or bitmap, directory,
-/// sector maps) are kept in memory; file data is read from the host files when a sector is read,
-/// so an image of many megabytes costs little memory.
+/// A disk image (ATR) built from a directory: its layout. File system structures (boot sectors, VTOC or
+/// bitmap, directory, sector maps) are kept in memory and file data is read from the host files, so a
+/// layout costs little memory; listings and STAT use it for the size. An opened image is a
+/// <see cref="Snapshot"/>: all its sectors copied into memory at once (<see cref="AtrDisk"/>).
 /// </summary>
 public sealed class AtrImage
 {
@@ -78,7 +79,7 @@ public sealed class AtrImage
         buf[^3] = t0; buf[^2] = t1; buf[^1] = t2;
     }
 
-    private byte[] Header()
+    public byte[] Header()
     {
         long paragraphs = DataLength / 16;
         var h = new byte[16];
@@ -87,6 +88,34 @@ public sealed class AtrImage
         h[4] = (byte)SectorSize; h[5] = (byte)(SectorSize >> 8);
         h[6] = (byte)(paragraphs >> 16);
         return h;
+    }
+
+    /// <summary>
+    /// All sectors (the ATR file without its header), with the file data read from the host files now.
+    /// <paramref name="stable"/> is false if a file's length is not the one the layout was built for, or
+    /// if a file changed while it was being read: the copy may then be inconsistent, so build it again.
+    /// </summary>
+    public byte[] Snapshot(out bool stable)
+    {
+        var before = Files.Select(f => Stamp(f.HostPath)).ToArray();
+        stable = Files.Select((f, i) => before[i].Length == f.Length).All(ok => ok);
+        var data = new byte[DataLength];
+        using (var reader = new AtrReader())
+            for (int sector = 1; sector <= SectorCount; sector++)
+                ReadSector(sector, data.AsSpan((int)SectorOffset(sector), SectorLength(sector)), reader);
+        for (int i = 0; i < Files.Count && stable; i++)
+            stable = Stamp(Files[i].HostPath) == before[i];
+        return data;
+    }
+
+    private static (long Length, DateTime MTime) Stamp(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? (info.Length, info.LastWriteTimeUtc) : (-1, default);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return (-1, default); }
     }
 
     /// <summary>Reads bytes of the ATR file at <paramref name="position"/>; returns the count read (0 at the end).</summary>
@@ -179,17 +208,50 @@ public sealed class AtrReader : IDisposable
     }
 }
 
-/// <summary>A read-only, seekable stream over an image, for a TNFS file handle.</summary>
-public sealed class AtrStream(AtrImage image) : Stream
+/// <summary>
+/// An opened image, for a TNFS file handle: a copy of all its sectors taken when it was opened, so the
+/// Atari sees the directory as it was then, whatever happens to the files afterwards. Opened for writing
+/// (FujiNet mounts it R/W), it takes writes into that copy; they never reach the host files. A changed
+/// image can be saved as an ATR file (--atr-write save): a few seconds after the last write and when it is
+/// closed, always to the same file for one opening.
+/// </summary>
+public sealed class AtrDisk : Stream
 {
-    private readonly AtrReader _reader = new();
+    private const int Block = 128;
+    private readonly byte[] _header;
+    private readonly byte[] _data;
+    /// <summary>Original contents of the 128-byte blocks written to, to tell a real change from a rewrite.</summary>
+    private readonly Dictionary<int, byte[]> _original = [];
+    private readonly Action _release;
     private long _position;
+    private bool _unsaved;
+    private DateTime _lastWrite;
+    private DateTime? _firstChange;
+    private bool _disposed;
 
-    public AtrImage Image { get; } = image;
+    public AtrDisk(AtrImage image, byte[] data, bool writable, string name, string? saveDirectory, Action release)
+    {
+        Image = image;
+        _header = image.Header();
+        _data = data;
+        CanWrite = writable;
+        Name = name;
+        SaveDirectory = saveDirectory;
+        _release = release;
+    }
+
+    public AtrImage Image { get; }
+    /// <summary>The image's name as listed on the host side, e.g. GAMES.ATR.</summary>
+    public string Name { get; }
+    /// <summary>Where a changed image is saved; null = nowhere, changes stay in memory.</summary>
+    public string? SaveDirectory { get; }
+    /// <summary>The ATR file the changes were saved to, once they were.</summary>
+    public string? SavedPath { get; private set; }
+
     public override bool CanRead => true;
     public override bool CanSeek => true;
-    public override bool CanWrite => false;
-    public override long Length => Image.Length;
+    public override bool CanWrite { get; }
+    public override long Length => _header.Length + _data.Length;
 
     public override long Position
     {
@@ -201,9 +263,93 @@ public sealed class AtrStream(AtrImage image) : Stream
 
     public override int Read(Span<byte> buffer)
     {
-        int n = Image.Read(_position, buffer, _reader);
-        _position += n;
-        return n;
+        int total = 0;
+        while (buffer.Length > 0 && _position < Length)
+        {
+            var src = _position < _header.Length
+                ? _header.AsSpan((int)_position)
+                : _data.AsSpan((int)(_position - _header.Length));
+            int n = Math.Min(src.Length, buffer.Length);
+            src[..n].CopyTo(buffer);
+            buffer = buffer[n..];
+            _position += n;
+            total += n;
+        }
+        return total;
+    }
+
+    public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+    public override void Write(ReadOnlySpan<byte> buffer)
+    {
+        if (!CanWrite) throw new NotSupportedException();
+        if (_position + buffer.Length > Length)
+            throw new IOException("the disk image cannot grow");
+        if (_position < _header.Length)
+        {
+            int n = (int)Math.Min(_header.Length - _position, buffer.Length);
+            if (!buffer[..n].SequenceEqual(_header.AsSpan((int)_position, n)))
+                throw new IOException("the ATR header cannot be changed");
+            buffer = buffer[n..];
+            _position += n;
+        }
+        if (buffer.IsEmpty) return;
+
+        int start = (int)(_position - _header.Length);
+        for (int b = start / Block; b <= (start + buffer.Length - 1) / Block; b++)
+            if (!_original.ContainsKey(b))
+                _original[b] = _data.AsSpan(b * Block, Math.Min(Block, _data.Length - b * Block)).ToArray();
+        buffer.CopyTo(_data.AsSpan(start));
+        _position += buffer.Length;
+        _lastWrite = DateTime.UtcNow;
+        _unsaved = true;
+    }
+
+    /// <summary>True if the written blocks differ from the image as it was opened.</summary>
+    public bool Changed => _original.Any(kv => !_data.AsSpan(kv.Key * Block, kv.Value.Length).SequenceEqual(kv.Value));
+
+    /// <summary>Number of 128-byte blocks that differ from the image as it was opened.</summary>
+    public int ChangedBlocks => _original.Count(kv => !_data.AsSpan(kv.Key * Block, kv.Value.Length).SequenceEqual(kv.Value));
+
+    /// <summary>Saves the image if it changed since the last save and nothing was written for <paramref name="idle"/>.</summary>
+    public void SaveIfIdle(TimeSpan idle)
+    {
+        if (_unsaved && DateTime.UtcNow - _lastWrite >= idle)
+            Save();
+    }
+
+    /// <summary>Saves a changed image to <see cref="SaveDirectory"/>: NAME-yyyyMMdd-HHmmss.ATR, the time of the first change.</summary>
+    public void Save()
+    {
+        if (!_unsaved) return;
+        _unsaved = false;
+        if (!Changed && SavedPath is null) return;
+        _firstChange ??= DateTime.Now;
+        if (SaveDirectory is null) return;
+
+        try
+        {
+            if (SavedPath is null)
+            {
+                string stem = $"{Path.GetFileNameWithoutExtension(Name)}-{_firstChange:yyyyMMdd-HHmmss}";
+                string ext = Path.GetExtension(Name) is { Length: > 0 } e ? e : ".ATR";
+                string path = Path.Combine(SaveDirectory, stem + ext);
+                for (int n = 1; File.Exists(path); n++)
+                    path = Path.Combine(SaveDirectory, $"{stem}-{n}{ext}");
+                SavedPath = path;
+            }
+            using (var file = new FileStream(SavedPath, FileMode.Create, FileAccess.Write, FileShare.Read))
+            {
+                file.Write(_header);
+                file.Write(_data);
+            }
+            Log.Info($"Virtual image {Name} changed on the Atari ({ChangedBlocks * Block} B): saved as {SavedPath}");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Error($"Virtual image {Name}: cannot save the changes to {SavedPath ?? SaveDirectory}: {e.Message}");
+            SavedPath = null;
+        }
     }
 
     public override long Seek(long offset, SeekOrigin origin) =>
@@ -211,11 +357,17 @@ public sealed class AtrStream(AtrImage image) : Stream
 
     public override void Flush() { }
     public override void SetLength(long value) => throw new NotSupportedException();
-    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _reader.Dispose();
+        if (disposing && !_disposed)
+        {
+            _disposed = true;
+            Save();
+            if (SaveDirectory is null && _firstChange is not null)
+                Log.Info($"Virtual image {Name}: the Atari's changes were kept in memory only and are gone now (see --atr-write save)");
+            _release();
+        }
         base.Dispose(disposing);
     }
 }

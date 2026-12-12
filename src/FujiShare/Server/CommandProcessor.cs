@@ -362,26 +362,41 @@ public sealed class CommandProcessor(Options options, PathResolver paths)
         bool changesFile = canWrite || create || truncate;
 
         string detail = $"\"{path}\" {OpenFlagsText(flags)}";
-        if (changesFile && !options.Write)
-            return Reply(request, session, message, TnfsStatus.EROFS, detail, note: "read-only share, see --write");
-
         var status = paths.Resolve(session.MountFullPath, path, out string fullPath);
         if (status != TnfsStatus.Success)
             return Reply(request, session, message, status, detail);
 
-        if (_atr.ForPath(fullPath) is { } image)
+        // A virtual image may be opened for writing with --atr-write (also without --write): writes stay in
+        // its copy in memory.
+        if (_atr.Enabled && _atr.ForPath(fullPath) is not null)
         {
+            string? why = null;
             status = create && exclusive ? TnfsStatus.EEXIST
-                   : changesFile ? TnfsStatus.EROFS
+                   : canWrite && options.AtrWrite == AtrWrite.Off ? Refuse("the virtual disk image is read-only, see --atr-write")
+                   : truncate || append ? Refuse("a virtual disk image cannot be truncated or appended to")
                    : session.OpenFileCount >= TnfsConst.MaxFileHandles ? TnfsStatus.EMFILE
                    : TnfsStatus.Success;
             if (status != TnfsStatus.Success)
-                return Reply(request, session, message, status, detail,
-                    note: status == TnfsStatus.EROFS ? "the virtual disk image is read-only" : null);
-            int h = session.OpenFile(new FileHandle(path, new AtrStream(image)));
+                return Reply(request, session, message, status, detail, note: why);
+
+            TnfsStatus Refuse(string reason)
+            {
+                why = reason;
+                return TnfsStatus.EROFS;
+            }
+            var disk = _atr.Open(fullPath, canWrite, out string? error);
+            if (disk is null)
+                return Reply(request, session, message, error is null ? TnfsStatus.ENOENT : TnfsStatus.ENOMEM, detail, note: error);
+            int h = session.OpenFile(new FileHandle(path, disk) { CanRead = canRead, CanWrite = canWrite });
+            string writes = !canWrite ? ""
+                : disk.SaveDirectory is null ? ", writes kept in memory only"
+                : $", changes saved in {disk.SaveDirectory}";
             return Reply(request, session, message, TnfsStatus.Success, detail, [(byte)h],
-                $"handle {h}, virtual image: {image.Description}, {image.Length} B");
+                $"handle {h}, virtual image: {disk.Image.Description}, {disk.Length} B{writes}");
         }
+
+        if (changesFile && !options.Write)
+            return Reply(request, session, message, TnfsStatus.EROFS, detail, note: "read-only share, see --write");
 
         bool exists = File.Exists(fullPath);
         if (Directory.Exists(fullPath))
@@ -924,8 +939,16 @@ public sealed class CommandProcessor(Options options, PathResolver paths)
         return TnfsReply.Build(session.Id, request.Sequence, request.Command, TnfsStatus.ENOSYS);
     }
 
+    /// <summary>Time without writes after which a changed virtual image is saved (--atr-write save).</summary>
+    private static readonly TimeSpan AtrSaveDelay = TimeSpan.FromSeconds(3);
+
     public void ExpireSessions()
     {
+        foreach (var s in _sessions.Active)
+            foreach (var f in s.Files)
+                if (f?.Stream is AtrDisk disk)
+                    disk.SaveIfIdle(AtrSaveDelay);
+
         foreach (var s in _sessions.ExpireIdle(TimeSpan.FromSeconds(options.TimeoutSeconds)))
             Log.Info($"{s.ClientAddress,-15} #{s.Id:X4} session expired after {options.TimeoutSeconds} s of inactivity");
     }

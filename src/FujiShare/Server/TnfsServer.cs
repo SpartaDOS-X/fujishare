@@ -139,7 +139,7 @@ public sealed class TnfsServer(Options options, CommandProcessor processor)
 
     private async Task TickLoop(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
         try
         {
             while (await timer.WaitForNextTickAsync(ct))

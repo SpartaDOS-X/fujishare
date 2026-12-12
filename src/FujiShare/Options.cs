@@ -7,6 +7,8 @@ public enum CaseMode { Upper, Lower, Keep }
 public enum NameCharset { Atascii, Ascii, Utf8 }
 public enum AtrFormat { Auto, Dos2, MyDos, Sparta }
 public enum AtrDensity { Auto, Sd, Ed, Dd, D512 }
+/// <summary>--atr-write: what a write to a virtual image does.</summary>
+public enum AtrWrite { Off, Memory, Save }
 
 public sealed class OptionsException(string message) : Exception(message);
 
@@ -50,6 +52,10 @@ public sealed class Options
     public AtrFormat AtrFormat { get; private set; } = AtrFormat.Auto;
     public AtrDensity AtrDensity { get; private set; } = AtrDensity.Auto;
     public string? AtrFilter { get; private set; }
+    /// <summary>--atr-write: refused (default), kept in memory, or kept in memory and saved as an ATR file.</summary>
+    public AtrWrite AtrWrite { get; private set; } = AtrWrite.Off;
+    /// <summary>--atr-save: the directory (full path) changed images are saved in; null = the image's own directory.</summary>
+    public string? AtrSave { get; private set; }
 
     public bool ShowHelp { get; private set; }
     public bool ShowVersion { get; private set; }
@@ -125,6 +131,10 @@ public sealed class Options
                     o.AtrDensity = ParseEnum<AtrDensity>(arg, Value(), new() { ["auto"] = AtrDensity.Auto, ["sd"] = AtrDensity.Sd, ["ed"] = AtrDensity.Ed, ["dd"] = AtrDensity.Dd, ["512"] = AtrDensity.D512 });
                     break;
                 case "--atr-filter": o.AtrFilter = Value(); break;
+                case "--atr-write":
+                    o.AtrWrite = ParseEnum<AtrWrite>(arg, Value(), new() { ["off"] = AtrWrite.Off, ["memory"] = AtrWrite.Memory, ["save"] = AtrWrite.Save });
+                    break;
+                case "--atr-save": o.AtrSave = Value(); break;
 
                 default:
                     if (arg.Length > 1 && arg.StartsWith('-'))
@@ -149,6 +159,15 @@ public sealed class Options
         if (o.AtrName is { } atrName && (atrName.Trim().Length == 0 || atrName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
             atrName.Contains('/') || atrName is "." or ".."))
             throw new OptionsException($"--atr-name: not a valid file name: '{o.AtrName}'.");
+
+        if (o.AtrSave is { } saveDir)
+        {
+            if (o.AtrWrite != AtrWrite.Save)
+                throw new OptionsException("--atr-save needs --atr-write save.");
+            o.AtrSave = Path.GetFullPath(saveDir);
+            if (!Directory.Exists(o.AtrSave))
+                throw new OptionsException($"--atr-save: no such directory: '{saveDir}'.");
+        }
 
         o.RootDirectory = root;
         return o;
@@ -196,7 +215,7 @@ public sealed class Options
               --maxlen N          shorten longer names to N characters
               --show-hidden       list hidden files too
 
-        Virtual ATR image (read-only):
+        Virtual ATR image:
               --atr               show in every directory a disk image of its files
               --atr-name NAME     one image name for every directory (default:
                                   the directory's name, GAMES.ATR in GAMES)
@@ -208,6 +227,13 @@ public sealed class Options
               --atr-filter "*.XEX;*.COM"            include only matching files
                                   (default: all but disk and cassette images,
                                   .ATR .ATX .XFD .DCM .PRO .CAS)
+              --atr-write off|memory|save   writing to an image mounted R/W:
+                                  off (default): refused; memory: kept in a copy in
+                                  memory until it is unmounted, the files never
+                                  change; save: as memory, and a changed image is
+                                  also saved as an ATR file next to it
+                                  (GAMES-20261212-153012.ATR)
+              --atr-save DIR      with --atr-write save: save in DIR instead
 
         Logging:
           -v, --verbose           debug output

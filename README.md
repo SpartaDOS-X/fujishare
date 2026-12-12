@@ -20,6 +20,9 @@ next time you mount it.
 - **Long and accented names** are turned into names the Atari's DOS accepts; the files on your
   computer keep theirs.
 - **Disk images in the folder stay out of it** (they are mounted directly), unless you ask for them.
+- **The Atari can write to it, if you want** (`--atr-write memory`): mounted R/W, the disk takes the
+  Atari's writes in memory while the files on your computer stay as they are; `--atr-write save`
+  also saves a changed disk next to them as an ATR file (`GAMES-20261212-153012.ATR`).
 
 Without `--atr` fujishare is a plain TNFS server: browse the folder from the Atari, mount disk
 images, load programs.
@@ -117,7 +120,7 @@ Implemented:
   hidden entries included, as in tnfsd) and `OPEN` 0x20 (translated to `OPEN` 0x29 as tnfsd does)
 - `SIZE`/`FREE` (kilobytes) and `SIZE_BYTES`/`FREE_BYTES` (bytes): size and free space of the disk
   holding the share (tnfsd does not answer these)
-- virtual disk image with `--atr` (see below)
+- virtual disk image with `--atr`, optionally writable in memory, changes saved as ATR files (see below)
 - request log in the console (errors in red), optional log file, Ctrl+C to stop;
   `READ`/`WRITE`/`LSEEK` are logged only with `-v`, `CLOSE` reports how many bytes were read and written
 
@@ -150,9 +153,8 @@ With `--atr` every directory that holds files also shows a disk image named afte
 for `D:\`, a network share its share name, and the Unix root `/` shows `FUJISHARE.ATR`). The name is
 mapped like any other (`--names 83`: `Gry zręcznościowe` → `GRYZRECZ.ATR`). `--atr-name NAME` gives
 one name for every directory instead. The image holds that directory's files, built when it is
-listed or opened. Mount it in FujiNet like any ATR and an Atari DOS sees the files. The image is
-read-only (opening it for writing answers `EROFS`) and holds the directory's own files, not its
-subdirectories: each subdirectory has its own image.
+listed or opened. Mount it in FujiNet like any ATR and an Atari DOS sees the files. The image holds
+the directory's own files, not its subdirectories: each subdirectory has its own image.
 
 - `--atr-format auto` (default): Atari DOS 2.0S if all files fit (64 files, 707 sectors), else
   DOS 2.5 enhanced density, else SpartaDOS (256-byte sectors, or 512 if that holds more).
@@ -167,8 +169,21 @@ subdirectories: each subdirectory has its own image.
   removed, a clash numbered (`GAMEWITH.XEX`, `GAMEWIT1.XEX`). DOS 2 and MyDOS names start with a letter.
 - The image carries no DOS: booting from it shows BOOT ERROR. Boot a DOS from another drive and use
   the image as D2: (or boot SpartaDOS X from its cartridge).
-- An image is built from a snapshot of the directory and kept 5 seconds; a file opened by DOS reads the
-  current contents of the host file, so do not change files while the image is mounted.
+- Opening the image copies all its sectors into memory: the Atari sees the folder as it was then,
+  whatever happens to the files later (a file that changes while being copied makes the image be
+  built again). Mount it again to see changes. Open images may take 512 MB together.
+- Writing to the image (FujiNet mounts it R/W) is set by `--atr-write`, independent of `--write`:
+  - `off` (default): opening it for writing answers `EROFS`.
+  - `memory`: the image takes writes into its copy; the files in the folder never change, and the
+    changes are gone when the image is closed (unmounted, the session ends).
+  - `save`: as `memory`, and a changed image is also saved as an ATR file in its folder (or in
+    `--atr-save DIR`), 3 seconds after the last write and when it is closed, always to the same file
+    for one opening: `GAMES-20261212-153012.ATR`, named after the image and the time of the first
+    change. Writing a sector back unchanged is not a change. A saved file is a disk image, so it is
+    not put in the folder's virtual image; mount it like any ATR. This writes to the shared folder
+    even without `--write`: choosing `save` allows it.
+
+  The image cannot grow and its ATR header cannot change.
 - With `--charset atascii` (default) the image's name, not its extension, is sent in inverse video,
   so it stands out in FujiNet CONFIG (`GAMES.ATR` with `GAMES` inverse). The characters go out as
   screen codes + 0x80, as CONFIG puts such bytes on the screen unchanged; the name a client sends
@@ -223,7 +238,8 @@ src/FujiShare/
   FileSystem/PathResolver.cs mapping TNFS paths to host paths safely
   FileSystem/DirectoryListing.cs  directory snapshots for OPENDIRX (filters, sorting, patterns)
   FileSystem/NameMapper.cs   name mapping per directory, both ways (--names, --case, --charset, --maxlen)
-  FileSystem/Atr/            virtual disk image: AtrImage (sectors, reading), AtrNames (8.3 names),
+  FileSystem/Atr/            virtual disk image: AtrImage (layout, snapshot, AtrDisk: the opened
+                             copy, writes, saving), AtrNames (8.3 names),
                              DosImageBuilder (DOS 2.0/2.5, MyDOS), SpartaImageBuilder, VirtualAtr (--atr)
 tools/tnfs_probe.py          test client
 tools/atr_check.py           ATR reader and checker
