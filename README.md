@@ -1,24 +1,40 @@
 # fujishare
 
-Share a folder from your PC, Mac or Raspberry Pi with your Atari 8-bit through FujiNet.
+A TNFS server for FujiNet that shares a folder on your PC, Mac or Raspberry Pi with your Atari
+8-bit, and **turns every folder into a disk the Atari's DOS can read**.
 
-Put your games, demos and utilities (`.ATR`, `.XEX`, `.CAS`...) in a folder, run `fujishare .` in it,
-and the folder appears in FujiNet as a host: browse it from the Atari, mount disk images, load
-programs. Nothing to install or configure on the server side, no SD card to swap: drop a new file in
-the folder and the Atari sees it at once.
+```
+fujishare --atr .
+```
+
+Next to the folder's files FujiNet shows a disk image named after the folder (`GAMES.ATR` in
+`GAMES`, in inverse video in the CONFIG screen), built on the fly from the files in it. Mount it as
+D2: and the files from your computer are there for Atari DOS: `DIR`, `LOAD`, `RUN`, copy them to
+another disk. No ATR tools, no rebuilding images: put a file in the folder and the disk has it the
+next time you mount it.
+
+- **Formats:** Atari DOS 2.0S while the files fit (64 files, about 88 KB), DOS 2.5 enhanced density,
+  then SpartaDOS (any number of files, up to 32 MB); or choose one with
+  `--atr-format dos2|mydos|sparta`.
+- **Every subfolder is its own disk**, so a folder tree becomes a shelf of disks.
+- **Long and accented names** are turned into names the Atari's DOS accepts; the files on your
+  computer keep theirs.
+- **Disk images in the folder stay out of it** (they are mounted directly), unless you ask for them.
+
+Without `--atr` fujishare is a plain TNFS server: browse the folder from the Atari, mount disk
+images, load programs.
 
 ## What it is good for
 
+- **Files from your computer on an Atari disk.** `.XEX`, `.COM`, `.BAS`, `.LST` or text files
+  downloaded or made on the computer are on a disk at once: no ATR editor, no copying.
 - **A game and software library on your computer.** Keep your Atari collection where you already
   manage it and load it on the real machine over Wi-Fi. Runs on Windows, Linux (including
   Raspberry Pi) and macOS; one program file, no runtime to install.
-- **Development on the PC, testing on the Atari.** Build an `.XEX` or `.ATR` with your cross
-  assembler and load it on the Atari a second later, without copying anything.
+- **Development on the PC, testing on the Atari.** Build an `.XEX` with your cross assembler and
+  load it on the Atari a second later, from the folder or from the folder's disk under your DOS.
 - **Saving from the Atari** (`-w`, with a password `-a user:pass`): mount disk images read/write,
   keep high scores and documents, copy files from the Atari to your computer.
-- **Plain files usable from Atari DOS** (`--atr`): every folder also shows a disk image named
-  after it (`GAMES.ATR` in `GAMES`), built on the fly from its files (Atari DOS 2.0S/2.5, MyDOS or SpartaDOS). Mount it as D2: and
-  `.XEX`, `.BAS` or text files from your computer are ready to `LOAD` or copy.
 - **Names an Atari can show**: Polish and other accented letters lose their accents, characters that
   would show as graphics are replaced, and `--names 83` gives DOS-style `GAMENAME.XEX` names; the files
   on your computer keep their names.
@@ -26,9 +42,9 @@ the folder and the Atari sees it at once.
 ## Quick start
 
 ```
-fujishare .                        # share the current folder, read-only
+fujishare --atr .                  # share the current folder; each folder is also a disk (GAMES.ATR)
+fujishare .                        # share the folder only, read-only
 fujishare -w -a atari:secret .     # let the Atari write too, with a user name and password
-fujishare --atr .                  # also show GAMES.ATR in GAMES...: a disk image of each folder's files
 ```
 
 fujishare prints the address to enter in a FujiNet **host slot** (`FujiNet  192.168.31.154`).

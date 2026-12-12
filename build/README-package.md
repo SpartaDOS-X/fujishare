@@ -1,11 +1,14 @@
 # fujishare
 
-Share a folder from your PC, Mac or Raspberry Pi with your Atari 8-bit through FujiNet.
+Share a folder from your PC, Mac or Raspberry Pi with your Atari 8-bit through FujiNet, and **use
+every folder as a disk in Atari DOS**.
 
 Put your games, demos and utilities (`.ATR`, `.XEX`, `.CAS`...) in a folder, start fujishare in it,
 and the folder shows up in FujiNet as a host: browse it from the Atari, mount disk images, load
-programs. No server to install or configure, no copying to an SD card: drop a new file in the folder
-and the Atari sees it at once.
+programs. With `--atr` each folder also shows a disk image made from its files (`GAMES.ATR` in
+`GAMES`): mount it as D2: and your files are on an Atari disk, with no ATR tools and no copying.
+No server to install or configure, no copying to an SD card: drop a new file in the folder and the
+Atari sees it at once.
 
 ## Quick start
 
@@ -26,10 +29,32 @@ and the Atari sees it at once.
    free **host slot**. Select the slot and browse your folder; mount a disk image in a drive slot and
    boot.
 
+5. To have your files on an Atari disk too, start fujishare with `fujishare --atr .`; each folder
+   then shows a disk image named after it (see below).
+
 Press Ctrl+C to stop. If several addresses are listed, use the first one; addresses marked
 "no gateway" usually belong to virtual adapters and will not work.
 
 ## What you can do
+
+**Use every folder as a disk in Atari DOS.** With `--atr` every folder also shows a disk
+image named after it, made on the fly from the files in that folder: `GAMES.ATR` in `GAMES`,
+`Gry zrecznosciowe.ATR` in `Gry zręcznościowe`. Boot your DOS from another drive, mount the image as
+D2:, and the folder's files are there. In the FujiNet CONFIG screen the image's name is shown in
+inverse video, so you can tell it from real disk images (`--atr-plain` turns that off):
+
+```
+fujishare --atr .
+fujishare --atr --atr-filter "*.XEX;*.COM" .      # only programs
+```
+
+The image is Atari DOS 2.0S when the files fit (64 files, about 88 KB), DOS 2.5 enhanced density
+when they fit there, and SpartaDOS otherwise (any number of files, up to 32 MB). Choose one with
+`--atr-format dos2|mydos|sparta`. The image is read-only and has no DOS on it: booting from it gives
+BOOT ERROR. Disk and cassette images in the folder (`.ATR`, `.XFD`, `.CAS`...) are not put in it
+(name them in `--atr-filter` if you want them). Each subfolder has its own image; if a folder
+already holds a file of the image's name (`Draconus.atr` in `Draconus`), the image is numbered
+(`Draconus1.ATR`). Do not change the files while the image is mounted.
 
 **Play and load from your folder** (read-only, the safe default):
 
@@ -45,25 +70,6 @@ fujishare -w -a atari:secret .
 ```
 
 Add `--allow-delete` to also let the Atari delete files and folders.
-
-**Use plain files from DOS without disk images.** With `--atr` every folder also shows a disk
-image named after it, made on the fly from the files in that folder: `GAMES.ATR` in `GAMES`,
-`Gry zrecznosciowe.ATR` in `Gry zręcznościowe`. Boot your DOS from another drive, mount the image as
-D2:, and the folder's files are there. In the FujiNet CONFIG screen the image's name is shown in
-inverse video, so you can tell it from real disk images (`--atr-plain` turns that off):
-
-```
-fujishare --atr .
-fujishare --atr --atr-filter "*.XEX;*.COM" .      # only programs
-```
-
-The image is Atari DOS 2.0S when the files fit (64 files, about 88 KB), DOS 2.5 enhanced density
-when they fit there, and SpartaDOS otherwise (any number of files, up to 32 MB). Choose one with
-`--atr-format dos2|mydos|sparta`. The image is read-only and has no DOS on it: booting from it gives
-BOOT ERROR. Disk and cassette images in the folder (`.ATR`, `.XFD`, `.CAS`...) are not put in it
-(name them in `--atr-filter` if you want them). Each subfolder has its own image; if a folder already holds a file of the image's
-name (`Draconus.atr` in `Draconus`), the image is numbered (`Draconus1.ATR`). Do not change the
-files while the image is mounted.
 
 **Names the Atari can show.** File names are adjusted for the Atari; the files themselves keep
 their names:
